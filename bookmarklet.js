@@ -33,6 +33,10 @@
    ========================================================= */
 
 /* -------------------- CONFIG -------------------- */
+// v25.18 — 💳 Add Card (Ops): Billing's add-card mutation for one account (ported from the console script).
+//          Card data lives in memory only; number and CVV are cleared after success.
+// v25.17 — 🔗 BM Link (Ops): link ad accounts to a BM in bulk via business/objects/add/connections
+//          (ported from the standalone console script; account id is no longer hardcoded).
 // v25.16 — 🔑 CAPI token block in Pixel Manager (single + bulk) and on the Events Manager page itself:
 //          reads the `EAA…ZDZD` session token from the pixel's Events Manager HTML (Yellow Web trick),
 //          masked view, Copy / Copy all, Check (debug_token + pixel read). Token is never stored or logged.
@@ -82,7 +86,7 @@
 // v24.3 — de-clutter pass: drop per-section corner brackets (only ▸ section headers frame now), calm .ar-info/.ar-preset-btn resting borders (cyan marks active, not every box), teal-ify the Accounts/Inspector tab (was a navy island), fixed frame brackets via inner #ar-scroll wrapper (modal no longer scrolls itself). Skin only.
 const CONFIG = {
   VERSION: 'v25.0',   // single source for ALL Graph calls — see v25.13 note above
-  APP_VERSION: 'v25.16',
+  APP_VERSION: 'v25.18',
   HOST:    'https://adsmanager-graph.facebook.com',
   RATE_MS: 3000,          // delay between each rule POST (increased to avoid #17 on 5+ accounts)
   ACCOUNT_PAUSE_MS: 8000,       // extra pause between accounts
@@ -6636,6 +6640,13 @@ function mountOperations(container) {
     return String(window.location.href).match(/[?&#]business_id=(\d+)/)?.[1]||'';
   }
 
+  function currentAdAccountId() {
+    let id = '';
+    try { id = require('BusinessUnifiedNavigationContext').adAccountID || ''; } catch {}
+    if (!id) id = location.href.match(/[?&]act=(\d+)/)?.[1] || '';
+    return String(id).replace(/^act_/,'');
+  }
+
   /* fallback token loader for environments without global TOKEN (BM Invite uses this) */
   async function getInviteToken() {
     if (TOKEN) return TOKEN;
@@ -6722,6 +6733,24 @@ function mountOperations(container) {
     invLog: [],
     invResult: null,
     invInited: false,
+
+    /* bm link (ad account -> BM) */
+    linkBmId: getBizId(),
+    linkIds: '',
+    linkRunning: false,
+    linkLog: [],
+
+    /* add card — kept in memory only, never in localStorage or logs */
+    cardAcc: currentAdAccountId(),
+    cardName: '',
+    cardNumber: '',
+    cardMonth: '',
+    cardYear: '',
+    cardCvc: '',
+    cardCountry: '',
+    cardDocId: '',
+    cardRunning: false,
+    cardLog: [],
 
     status: { type:'info', text:'Select a tool.' },
   };
@@ -6937,6 +6966,210 @@ function mountOperations(container) {
           3. Click "Open inboxes"<br>
           4. Accept from each inbox
         </div>
+      </div>
+    `;
+  }
+
+  /* ==================== BM LINK (ad account -> BM) ==================== */
+  // v25.17: internal endpoint business/objects/add/connections (brand -> ad-account), not Graph API.
+  // Same-origin only, so it works on business.facebook.com and nowhere else.
+  const LINK_HOST = 'business.facebook.com';
+
+  function parseLinkIds() {
+    return [...new Set(ops.linkIds.split(/[\s,;]+/).map(x=>x.replace(/^act_/,'')).filter(x=>/^\d{6,}$/.test(x)))];
+  }
+
+  function linkParams() {
+    let dtsg='', user='', lsd='';
+    try { dtsg = require('DTSGInitialData').token || ''; } catch {}
+    if (!dtsg) dtsg = document.querySelector('[name="fb_dtsg"]')?.value || '';
+    try { user = require('CurrentUserInitialData').USER_ID || ''; } catch {}
+    try { lsd  = require('LSD').token || ''; } catch {}
+    if (!dtsg || !user) throw new Error('fb_dtsg / user id not found on this page — reload Business Manager.');
+    const jazoest = '2' + [...dtsg].reduce((sum,ch)=>sum+ch.charCodeAt(0),0);
+    return new URLSearchParams({ __user:user, __a:'1', fb_dtsg:dtsg, jazoest, lsd });
+  }
+
+  async function linkOne(bmId, accId) {
+    const qs = new URLSearchParams({ business_id:bmId, from_id:bmId, from_asset_type:'brand', to_id:accId, to_asset_type:'ad-account' });
+    const path = '/business/objects/add/connections/';
+    const t0 = performance.now();
+    let err = '';
+    try {
+      const res = await fetch(`https://${LINK_HOST}${path}?${qs}`, {
+        method:'POST', mode:'cors', credentials:'include',
+        headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:linkParams(),
+      });
+      const txt = (await res.text()).replace(/^for\s*\(;;\);/, '');
+      let json = null;
+      try { json = JSON.parse(txt); } catch {}
+      if (!res.ok) err = `HTTP ${res.status}`;
+      else if (!json) err = 'Unexpected response: ' + txt.slice(0,120);
+      else if (json.error) err = [json.errorSummary, json.errorDescription].filter(x=>typeof x==='string'&&x).join(' — ') || `error ${json.error}`;
+    } catch(e) { err = e.message; }
+    REQLOG('POST', path, !err, performance.now() - t0, err);
+    if (err) throw new Error(err);
+  }
+
+  async function runBmLink() {
+    const bmId = ops.linkBmId.trim();
+    const ids = parseLinkIds();
+    if (!/^\d+$/.test(bmId)) { setStatus('error','Enter a numeric BM ID.'); return; }
+    if (!ids.length) { setStatus('error','No valid ad account IDs.'); return; }
+    if (!confirm(`Link ${ids.length} ad account(s) to BM ${bmId}?\nThere is no undo button here.\n\n${ids.slice(0,15).join('\n')}${ids.length>15?'\n…':''}`)) return;
+    ops.linkRunning = true; ops.linkLog = []; setStatus('info',`Linking ${ids.length} account(s)...`);
+    let ok=0, fail=0;
+    for (const id of ids) {
+      try { await linkOne(bmId, id); ok++; addLog(ops.linkLog,'success',`✓ ${id} → BM ${bmId}: accepted`); }
+      catch(e) { fail++; addLog(ops.linkLog,'error',`✗ ${id}: ${e.message}`); }
+      await sleep(1200);
+    }
+    ops.linkRunning = false;
+    setStatus(fail?'warning':'success',`BM link: ${ok} accepted, ${fail} failed. Check in BM Settings → Ad Accounts.`);
+  }
+
+  function renderBmLink() {
+    const hostOk = location.hostname === LINK_HOST;
+    const n = parseLinkIds().length;
+    return `
+      ${hostOk?'':`<div style="margin-bottom:12px;padding:9px 12px;border-radius:8px;background:var(--crit-bg);color:var(--crit);font-size:12px">Works only on <b>${LINK_HOST}</b>. Open Business Manager and run the bookmarklet there.</div>`}
+      <div class="ar-field" style="margin-bottom:10px">
+        <label class="ar-label">BM ID</label>
+        <input class="ar-input" id="link-bm" value="${esc(ops.linkBmId)}" placeholder="business_id">
+      </div>
+      <label class="ar-label">Ad account IDs (one per line, act_ is fine)</label>
+      <textarea class="ar-input" id="link-ids" placeholder="701671047790172" style="width:100%;min-height:110px;box-sizing:border-box;resize:vertical;font-family:monospace;margin-bottom:10px">${esc(ops.linkIds)}</textarea>
+      <button class="ar-btn ar-btn-primary" data-opsact="link-run" ${ops.linkRunning||!hostOk?'disabled':''}>${ops.linkRunning?'Linking…':'🔗 Link to BM'}</button>
+      <span id="link-count" style="margin-left:8px;font-size:12px;color:var(--text-faint)">${n} ID</span>
+      ${ops.linkLog.length?`<div style="margin-top:10px;background:var(--card);border:1px solid var(--bdr);border-radius:8px;padding:8px 10px;max-height:180px;overflow:auto;font-family:var(--font-mono)">${logHtml(ops.linkLog)}</div>`:''}
+    `;
+  }
+
+  /* ==================== ADD CARD ==================== */
+  // v25.18: Billing's own GraphQL mutation through token_proxy. Internal and undocumented:
+  // doc_id rotates, so the live one is read from the page's modules when they are loaded.
+  const CARD_DOC_ID = '4126726757375265';
+  const CARD_MUTATION = 'useBillingAddCreditCardMutation';
+
+  function cardDocId() {
+    try {
+      const id = require(CARD_MUTATION + '_facebookRelayOperation');
+      if (/^\d+$/.test(String(id))) return { id:String(id), live:true };
+    } catch {}
+    return { id:CARD_DOC_ID, live:false };
+  }
+
+  function readCard() {
+    const acc = ops.cardAcc.trim().replace(/^act_/,'');
+    const number = ops.cardNumber.replace(/[\s-]/g,'');
+    const month = ops.cardMonth.trim().padStart(2,'0');
+    const year = ops.cardYear.trim().replace(/^(\d{2})$/,'20$1');
+    const csc = ops.cardCvc.trim();
+    const name = ops.cardName.trim();
+    const country = ops.cardCountry.trim().toUpperCase();
+    if (!/^\d{6,}$/.test(acc)) throw new Error('Enter a numeric ad account ID.');
+    if (!name) throw new Error('Enter the cardholder name.');
+    if (!/^\d{13,19}$/.test(number)) throw new Error('Card number must be 13–19 digits.');
+    if (!/^(0[1-9]|1[0-2])$/.test(month)) throw new Error('Month must be 01–12.');
+    if (!/^20\d{2}$/.test(year)) throw new Error('Year must be YY or YYYY.');
+    if (!/^\d{3,4}$/.test(csc)) throw new Error('CVV must be 3–4 digits.');
+    if (!/^[A-Z]{2}$/.test(country)) throw new Error('Billing country: 2 letters, e.g. US.');
+    return { acc, number, month, year, csc, name, country };
+  }
+
+  async function sendCard(c, docId) {
+    const body = linkParams();
+    const uid = body.get('__user');
+    const secret = v => ({ sensitive_string_value:v });
+    body.set('av', uid);
+    body.set('payment_dev_cycle', 'prod');
+    body.set('fb_api_caller_class', 'RelayModern');
+    body.set('fb_api_req_friendly_name', CARD_MUTATION);
+    body.set('server_timestamps', 'true');
+    body.set('doc_id', docId);
+    body.set('variables', JSON.stringify({ input: {
+      billing_address: { country_code:c.country },
+      billing_logging_data: { logging_counter:14, logging_id:String(Date.now()).slice(-9) },
+      cardholder_name: c.name,
+      credit_card_first_6: secret(c.number.slice(0,6)),
+      credit_card_last_4: secret(c.number.slice(-4)),
+      credit_card_number: secret(c.number),
+      csc: secret(c.csc),
+      expiry_month: c.month,
+      expiry_year: c.year,
+      payment_account_id: c.acc,
+      payment_type: 'MOR_ADS_INVOICE',
+      unified_payments_api: true,
+      actor_id: uid,
+      client_mutation_id: '1',
+    }}));
+    const host = location.hostname === 'business.facebook.com' ? 'business.secure.facebook.com' : 'secure.facebook.com';
+    const path = '/ajax/payment/token_proxy.php';
+    const t0 = performance.now();
+    let err = '';
+    try {
+      const res = await fetch(`https://${host}${path}?tpe=%2Fapi%2Fgraphql%2F`, {
+        method:'POST', mode:'cors', credentials:'include',
+        headers:{'Content-Type':'application/x-www-form-urlencoded','x-fb-friendly-name':CARD_MUTATION}, body,
+      });
+      const txt = (await res.text()).replace(/^for\s*\(;;\);/, '');
+      let json = null;
+      try { json = JSON.parse(txt.split('\n')[0]); } catch {}
+      const gql = json?.errors?.[0];
+      if (!res.ok) err = `HTTP ${res.status}`;
+      else if (!json) err = 'Unexpected response (not JSON)';
+      else if (gql) err = gql.description || gql.summary || gql.message || 'GraphQL error';
+      else if (json.error) err = [json.errorSummary, json.errorDescription].filter(x=>typeof x==='string'&&x).join(' — ') || `error ${json.error}`;
+      else if (!json.data || Object.values(json.data).every(v=>v==null)) err = 'FB returned no data — card not confirmed';
+    } catch(e) { err = e.message; }
+    REQLOG('POST', path, !err, performance.now() - t0, err);
+    if (err) throw new Error(err);
+  }
+
+  async function runAddCard() {
+    let c;
+    try { c = readCard(); } catch(e) { setStatus('error', e.message); return; }
+    const last4 = c.number.slice(-4);
+    if (!confirm(`Add card •••• ${last4} (${c.month}/${c.year}, ${c.country}) to ad account ${c.acc}?`)) return;
+    const doc = cardDocId();
+    const docId = ops.cardDocId.trim() || doc.id;
+    ops.cardRunning = true; setStatus('info','Adding card...');
+    try {
+      await sendCard(c, docId);
+      ops.cardNumber = ''; ops.cardCvc = '';
+      addLog(ops.cardLog,'success',`✓ •••• ${last4} → ${c.acc}: accepted`);
+      setStatus('success','FB accepted the card. Check Billing of this account.');
+    } catch(e) {
+      addLog(ops.cardLog,'error',`✗ •••• ${last4} → ${c.acc}: ${e.message}`);
+      const stale = !doc.live && !ops.cardDocId.trim() ? ' Built-in doc_id is from 2022: open Billing → Add payment method, then retry.' : '';
+      setStatus('error', e.message + stale);
+    }
+    ops.cardRunning = false; render();
+  }
+
+  function renderAddCard() {
+    const field = (key, label, ph, extra='') => `
+      <div class="ar-field">
+        <label class="ar-label">${label}</label>
+        <input class="ar-input" data-card="${key}" value="${esc(ops[key])}" placeholder="${ph}" autocomplete="off" ${extra}>
+      </div>`;
+    const doc = cardDocId();
+    return `
+      <div style="max-width:520px">
+        <div style="display:grid;gap:8px;margin-bottom:12px">
+          ${field('cardAcc','Ad account ID','act_…')}
+          ${field('cardName','Cardholder name','John Smith')}
+          ${field('cardNumber','Card number','4111 1111 1111 1111','inputmode="numeric"')}
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:8px">
+            ${field('cardMonth','Month','MM','maxlength="2"')}
+            ${field('cardYear','Year','YY','maxlength="4"')}
+            ${field('cardCvc','CVV','123','type="password" maxlength="4"')}
+            ${field('cardCountry','Country','US','maxlength="2"')}
+          </div>
+          ${field('cardDocId', `doc_id (${doc.live?'taken from this page':'built-in, 2022'})`, doc.id)}
+        </div>
+        <button class="ar-btn ar-btn-primary" data-opsact="card-run" ${ops.cardRunning?'disabled':''}>${ops.cardRunning?'Adding…':'💳 Add card'}</button>
+        ${ops.cardLog.length?`<div style="margin-top:10px;background:var(--card);border:1px solid var(--bdr);border-radius:8px;padding:8px 10px;max-height:140px;overflow:auto;font-family:var(--font-mono)">${logHtml(ops.cardLog)}</div>`:''}
       </div>
     `;
   }
@@ -7169,6 +7402,8 @@ function mountOperations(container) {
   /* ==================== RENDER ==================== */
   const TABS = [
     {id:'bm-invite',label:'✉️ BM Bulk Invite'},
+    {id:'bm-link',  label:'🔗 BM Link'},
+    {id:'add-card', label:'💳 Add Card'},
     {id:'pause',    label:'⏸ Bulk Pause/Resume'},
     {id:'zombies',  label:'🧟 Zombie Campaigns'},
     {id:'audiences',label:'👥 Custom Audiences'},
@@ -7179,6 +7414,8 @@ function mountOperations(container) {
 
     let content = '';
     if (ops.tab==='bm-invite') content = renderBmInvite();
+    if (ops.tab==='bm-link')   content = renderBmLink();
+    if (ops.tab==='add-card')  content = renderAddCard();
     if (ops.tab==='pause')     content = renderBulkPause();
     if (ops.tab==='zombies')   content = renderZombies();
     if (ops.tab==='audiences') content = renderAudiences();
@@ -7227,6 +7464,19 @@ function mountOperations(container) {
     if (invEmails) invEmails.addEventListener('input', () => { ops.invEmails = invEmails.value; });
     const invRole = container.querySelector('#inv-role');
     if (invRole) invRole.addEventListener('change', () => { ops.invRole = invRole.value; });
+
+    /* bm link actions */
+    sa('link-run', runBmLink);
+    const lbm = container.querySelector('#link-bm');
+    if (lbm) lbm.addEventListener('input', ()=>{ ops.linkBmId=lbm.value; });
+    const lids = container.querySelector('#link-ids');
+    if (lids) lids.addEventListener('input', ()=>{ ops.linkIds=lids.value; container.querySelector('#link-count').textContent=`${parseLinkIds().length} ID`; });
+
+    /* add card actions */
+    sa('card-run', runAddCard);
+    container.querySelectorAll('[data-card]').forEach(el=>{
+      el.addEventListener('input', ()=>{ ops[el.getAttribute('data-card')] = el.value; });
+    });
 
     /* pause actions */
     sa('pause-load-accounts', ()=>loadOpsAccounts(true));
