@@ -33,6 +33,9 @@
    ========================================================= */
 
 /* -------------------- CONFIG -------------------- */
+// v25.19 — BM Link / Add Card: pick accounts from a dropdown (the panel's /me/adaccounts list, search,
+//          multi-select for BM Link). Typing IDs by hand still works.
+//          On pages without __accessToken all Ops tools share the bootloader token; re-render keeps focus.
 // v25.18 — 💳 Add Card (Ops): Billing's add-card mutation for one account (ported from the console script).
 //          Card data lives in memory only; number and CVV are cleared after success.
 // v25.17 — 🔗 BM Link (Ops): link ad accounts to a BM in bulk via business/objects/add/connections
@@ -86,7 +89,7 @@
 // v24.3 — de-clutter pass: drop per-section corner brackets (only ▸ section headers frame now), calm .ar-info/.ar-preset-btn resting borders (cyan marks active, not every box), teal-ify the Accounts/Inspector tab (was a navy island), fixed frame brackets via inner #ar-scroll wrapper (modal no longer scrolls itself). Skin only.
 const CONFIG = {
   VERSION: 'v25.0',   // single source for ALL Graph calls — see v25.13 note above
-  APP_VERSION: 'v25.18',
+  APP_VERSION: 'v25.19',
   HOST:    'https://adsmanager-graph.facebook.com',
   RATE_MS: 3000,          // delay between each rule POST (increased to avoid #17 on 5+ accounts)
   ACCOUNT_PAUSE_MS: 8000,       // extra pause between accounts
@@ -655,6 +658,8 @@ if (!document.getElementById('ar-styles')) {
     /* Фокус — тонкая синяя рамка, без кольца и свечения. */
     #ar-modal input:focus,#ar-modal select:focus { border-color:var(--accent); }
     #ar-modal input::placeholder { color:var(--text-faint); }
+    #ar-modal textarea.ar-input { background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:var(--r-sm); padding:6px 9px; font-size:12px; outline:none; }
+    #ar-modal textarea.ar-input:focus { border-color:var(--accent); }
     #ar-modal select option { background:var(--surface); }
     .ar-label { font-size:11px; color:var(--text-faint); display:block; margin-bottom:4px; font-weight:400; }
     .ar-btn { padding:5px 12px; border:1px solid var(--border); border-radius:var(--r-sm); font-weight:600; font-size:12px; cursor:pointer; font-family:var(--font-ui); background:none; color:var(--text-dim); transition:border-color .15s,color .15s,background .15s; }
@@ -6596,6 +6601,7 @@ function mountOperations(container) {
   container.innerHTML = '';
 
   const GRAPH_VER = CONFIG.VERSION;
+  let opsToken = TOKEN;  // becomes the bootloader token on pages without __accessToken
   const ACC_STATUS = {
     1:'ACTIVE', 2:'DISABLED', 3:'UNSETTLED', 7:'PENDING_RISK_REVIEW',
     8:'PENDING_SETTLEMENT', 9:'IN_GRACE_PERIOD', 100:'PENDING_CLOSURE',
@@ -6612,7 +6618,7 @@ function mountOperations(container) {
     const url = isFull ? new URL(path) : new URL(`https://graph.facebook.com/${GRAPH_VER}/${path.replace(/^\/+/,'')}`);
     if (!isFull) {
       Object.entries(opts.params||{}).forEach(([k,v]) => { if (v!=null&&v!=='') url.searchParams.set(k,v); });
-      url.searchParams.set('access_token', TOKEN);
+      url.searchParams.set('access_token', opsToken);
     }
     const fo = { method, credentials:'include', headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'} };
     if (opts.body) { const b=new URLSearchParams(); Object.entries(opts.body).forEach(([k,v])=>{if(v!=null)b.append(k,v);}); fo.body=b; }
@@ -6689,6 +6695,10 @@ function mountOperations(container) {
     setStatus('info','Loading accounts...');
     render();
     try {
+      /* BM and Billing pages may have no __accessToken — same fallback as BM Invite */
+      const token = opsToken || await getInviteToken();
+      if (!token) throw new Error('No access token on this page — type the account ID by hand.');
+      opsToken = token;
       const items = await apiAll('/me/adaccounts', {fields:'id,account_id,name,currency,account_status', limit:200});
       OPS_ACCOUNTS_CACHE = parseAccounts(items);
       setStatus('success', `${OPS_ACCOUNTS_CACHE.length} accounts loaded.`);
@@ -6751,6 +6761,10 @@ function mountOperations(container) {
     cardDocId: '',
     cardRunning: false,
     cardLog: [],
+
+    /* account dropdown: which one is open ('link' | 'card') and its search text */
+    pickOpen: '',
+    pickQuery: '',
 
     status: { type:'info', text:'Select a tool.' },
   };
@@ -6970,6 +6984,76 @@ function mountOperations(container) {
     `;
   }
 
+  /* ==================== ACCOUNT DROPDOWN (BM Link, Add Card) ==================== */
+  // The ID field stays the source of truth: the dropdown only writes into it, typing by hand still works.
+  const accName = id => OPS_ACCOUNTS_CACHE.find(a=>a.id===id)?.name || '';
+  const accTitle = id => accName(id) ? `${accName(id)} (${id})` : id;
+  const pickedIds = key => key==='link' ? parseLinkIds() : [ops.cardAcc.trim().replace(/^act_/,'')].filter(Boolean);
+
+  function pickLabel(key) {
+    const ids = pickedIds(key);
+    if (key==='link') return ids.length ? `Choose accounts — ${ids.length} selected ▾` : 'Choose accounts ▾';
+    return ids.length && accName(ids[0]) ? `${accTitle(ids[0])} ▾` : 'Choose account ▾';
+  }
+
+  function renderPicker(key) {
+    const multi = key==='link';
+    const picked = new Set(pickedIds(key));
+    let body = '';
+    if (ops.pickOpen===key && OPS_ACCOUNTS_CACHE.length) {
+      const rows = OPS_ACCOUNTS_CACHE.map(a => {
+        const color = a.status===1 ? 'var(--good)' : (a.status===2||a.status===101) ? 'var(--crit)' : 'var(--warn)';
+        const state = a.status===1 ? '' : ` · ${ACC_STATUS[a.status]||a.status}`;
+        return `<label data-pickrow="${esc(`${a.name} ${a.id}`.toLowerCase())}" style="display:flex;align-items:center;gap:8px;padding:5px 8px;border-bottom:1px solid var(--bdr);font-size:12px;color:var(--txt);cursor:pointer">
+          <input type="${multi?'checkbox':'radio'}" name="mc-pick-${key}" data-pick="${esc(a.id)}" ${picked.has(a.id)?'checked':''} style="flex-shrink:0;accent-color:var(--acc)">
+          <span style="color:${color};flex-shrink:0">●</span>
+          <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.name)}</span>
+          <span style="font-size:10px;color:var(--text-faint);flex-shrink:0">${esc(`${a.id} · ${a.currency}${state}`)}</span>
+        </label>`;
+      }).join('');
+      body = `
+        <div style="border:1px solid var(--bdr);border-radius:8px;background:var(--card);margin-top:4px">
+          <div style="display:flex;gap:6px;padding:6px;border-bottom:1px solid var(--bdr)">
+            <input class="ar-input" data-picksearch value="${esc(ops.pickQuery)}" placeholder="Search by name or ID" autocomplete="off" style="flex:1">
+            ${multi?`<button class="ar-btn ar-btn-ghost ar-btn-sm" data-opsact="pick-all">Select shown</button><button class="ar-btn ar-btn-ghost ar-btn-sm" data-opsact="pick-none">Clear</button>`:''}
+          </div>
+          <div data-picklist style="max-height:220px;overflow:auto">${rows}</div>
+        </div>`;
+    } else if (ops.pickOpen===key) {
+      body = `<div style="font-size:12px;color:var(--text-faint);padding:6px 2px">${OPS_ACCOUNTS_LOADING?'Loading accounts…':'No accounts loaded — type the ID by hand.'}</div>`;
+    }
+    return `<div style="margin-bottom:8px">
+      <button class="ar-btn ar-btn-ghost" data-picktoggle="${key}" style="width:100%;text-align:left">${esc(pickLabel(key))}</button>${body}
+    </div>`;
+  }
+
+  function filterPicker() {
+    const q = ops.pickQuery.trim().toLowerCase().replace(/^act_/,'');
+    container.querySelectorAll('[data-pickrow]').forEach(row => {
+      row.style.display = !q || row.getAttribute('data-pickrow').includes(q) ? 'flex' : 'none';
+    });
+  }
+
+  /* refresh checkboxes, counter and button text without render(): keeps scroll and typing focus */
+  function syncPicker(key) {
+    const picked = new Set(pickedIds(key));
+    container.querySelectorAll('[data-pick]').forEach(el => { el.checked = picked.has(el.getAttribute('data-pick')); });
+    const toggle = container.querySelector(`[data-picktoggle="${key}"]`);
+    if (toggle) toggle.textContent = pickLabel(key);
+    const count = container.querySelector('#link-count');
+    if (key==='link' && count) count.textContent = `${picked.size} ID`;
+  }
+
+  function setLinkPicked(ids, on) {
+    const drop = new Set(ids);
+    const tokens = ops.linkIds.split(/[\s,;]+/).filter(t => t && !drop.has(t.replace(/^act_/,'')));
+    if (on) tokens.push(...ids);
+    ops.linkIds = tokens.join('\n');
+    const area = container.querySelector('#link-ids');
+    if (area) area.value = ops.linkIds;
+    syncPicker('link');
+  }
+
   /* ==================== BM LINK (ad account -> BM) ==================== */
   // v25.17: internal endpoint business/objects/add/connections (brand -> ad-account), not Graph API.
   // Same-origin only, so it works on business.facebook.com and nowhere else.
@@ -7016,7 +7100,7 @@ function mountOperations(container) {
     const ids = parseLinkIds();
     if (!/^\d+$/.test(bmId)) { setStatus('error','Enter a numeric BM ID.'); return; }
     if (!ids.length) { setStatus('error','No valid ad account IDs.'); return; }
-    if (!confirm(`Link ${ids.length} ad account(s) to BM ${bmId}?\nThere is no undo button here.\n\n${ids.slice(0,15).join('\n')}${ids.length>15?'\n…':''}`)) return;
+    if (!confirm(`Link ${ids.length} ad account(s) to BM ${bmId}?\nThere is no undo button here.\n\n${ids.slice(0,15).map(accTitle).join('\n')}${ids.length>15?`\n… +${ids.length-15} more`:''}`)) return;
     ops.linkRunning = true; ops.linkLog = []; setStatus('info',`Linking ${ids.length} account(s)...`);
     let ok=0, fail=0;
     for (const id of ids) {
@@ -7037,7 +7121,8 @@ function mountOperations(container) {
         <label class="ar-label">BM ID</label>
         <input class="ar-input" id="link-bm" value="${esc(ops.linkBmId)}" placeholder="business_id">
       </div>
-      <label class="ar-label">Ad account IDs (one per line, act_ is fine)</label>
+      <label class="ar-label">Ad accounts: pick from the list or paste IDs (one per line, act_ is fine)</label>
+      ${renderPicker('link')}
       <textarea class="ar-input" id="link-ids" placeholder="701671047790172" style="width:100%;min-height:110px;box-sizing:border-box;resize:vertical;font-family:monospace;margin-bottom:10px">${esc(ops.linkIds)}</textarea>
       <button class="ar-btn ar-btn-primary" data-opsact="link-run" ${ops.linkRunning||!hostOk?'disabled':''}>${ops.linkRunning?'Linking…':'🔗 Link to BM'}</button>
       <span id="link-count" style="margin-left:8px;font-size:12px;color:var(--text-faint)">${n} ID</span>
@@ -7130,7 +7215,7 @@ function mountOperations(container) {
     let c;
     try { c = readCard(); } catch(e) { setStatus('error', e.message); return; }
     const last4 = c.number.slice(-4);
-    if (!confirm(`Add card •••• ${last4} (${c.month}/${c.year}, ${c.country}) to ad account ${c.acc}?`)) return;
+    if (!confirm(`Add card •••• ${last4} (${c.month}/${c.year}, ${c.country}) to ad account ${accTitle(c.acc)}?`)) return;
     const doc = cardDocId();
     const docId = ops.cardDocId.trim() || doc.id;
     ops.cardRunning = true; setStatus('info','Adding card...');
@@ -7157,7 +7242,7 @@ function mountOperations(container) {
     return `
       <div style="max-width:520px">
         <div style="display:grid;gap:8px;margin-bottom:12px">
-          ${field('cardAcc','Ad account ID','act_…')}
+          <div>${renderPicker('card')}${field('cardAcc','Ad account ID','act_…')}</div>
           ${field('cardName','Cardholder name','John Smith')}
           ${field('cardNumber','Card number','4111 1111 1111 1111','inputmode="numeric"')}
           <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:8px">
@@ -7420,6 +7505,17 @@ function mountOperations(container) {
     if (ops.tab==='zombies')   content = renderZombies();
     if (ops.tab==='audiences') content = renderAudiences();
 
+    /* the tab is rebuilt from scratch (accounts finish loading, log lines): remember where the user was */
+    const active = document.activeElement;
+    let keep = null;
+    if (active && container.contains(active)) {
+      const sel = active.id ? `#${active.id}`
+        : active.hasAttribute('data-card') ? `[data-card="${active.getAttribute('data-card')}"]`
+        : active.hasAttribute('data-picksearch') ? '[data-picksearch]' : '';
+      if (sel) keep = { sel, start: active.selectionStart, end: active.selectionEnd };
+    }
+    const listTop = container.querySelector('[data-picklist]')?.scrollTop || 0;
+
     container.innerHTML = `
       <div style="padding:6px 0">
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--bdr)">${tabBar}</div>
@@ -7470,12 +7566,35 @@ function mountOperations(container) {
     const lbm = container.querySelector('#link-bm');
     if (lbm) lbm.addEventListener('input', ()=>{ ops.linkBmId=lbm.value; });
     const lids = container.querySelector('#link-ids');
-    if (lids) lids.addEventListener('input', ()=>{ ops.linkIds=lids.value; container.querySelector('#link-count').textContent=`${parseLinkIds().length} ID`; });
+    if (lids) lids.addEventListener('input', ()=>{ ops.linkIds=lids.value; syncPicker('link'); });
+
+    /* account dropdown */
+    container.querySelectorAll('[data-picktoggle]').forEach(el=>{
+      el.addEventListener('click', ()=>{
+        const key = el.getAttribute('data-picktoggle');
+        ops.pickOpen = ops.pickOpen===key ? '' : key;
+        ops.pickQuery = '';
+        render();
+        if (ops.pickOpen && !OPS_ACCOUNTS_CACHE.length) loadOpsAccounts();
+      });
+    });
+    const search = container.querySelector('[data-picksearch]');
+    if (search) { search.addEventListener('input', ()=>{ ops.pickQuery=search.value; filterPicker(); }); filterPicker(); }
+    container.querySelectorAll('[data-pick]').forEach(el=>{
+      el.addEventListener('change', ()=>{
+        const id = el.getAttribute('data-pick');
+        if (ops.pickOpen==='link') { setLinkPicked([id], el.checked); return; }
+        ops.cardAcc = id; ops.pickOpen = ''; render();
+      });
+    });
+    sa('pick-all', ()=>setLinkPicked([...container.querySelectorAll('[data-pickrow]')]
+      .filter(row=>row.style.display!=='none').map(row=>row.querySelector('[data-pick]').getAttribute('data-pick')), true));
+    sa('pick-none', ()=>{ ops.linkIds=''; setLinkPicked([], false); });
 
     /* add card actions */
     sa('card-run', runAddCard);
     container.querySelectorAll('[data-card]').forEach(el=>{
-      el.addEventListener('input', ()=>{ ops[el.getAttribute('data-card')] = el.value; });
+      el.addEventListener('input', ()=>{ ops[el.getAttribute('data-card')] = el.value; if (el.getAttribute('data-card')==='cardAcc') syncPicker('card'); });
     });
 
     /* pause actions */
@@ -7512,6 +7631,14 @@ function mountOperations(container) {
     });
     const audSearch = container.querySelector('#aud-search');
     if (audSearch) audSearch.addEventListener('input', ()=>{ ops.audSearch=audSearch.value; render(); });
+
+    const list = container.querySelector('[data-picklist]');
+    if (list) list.scrollTop = listTop;
+    const again = keep && container.querySelector(keep.sel);
+    if (again) {
+      again.focus({ preventScroll:true });
+      try { again.setSelectionRange(keep.start, keep.end); } catch {}  // number inputs and selects have no caret
+    }
   }
 
   render();
