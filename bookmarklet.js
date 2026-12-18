@@ -33,6 +33,13 @@
    ========================================================= */
 
 /* -------------------- CONFIG -------------------- */
+// v25.20 — Fixes found while writing the KB article:
+//          Overview: spend / balance / cap summed per currency (was $ + € + ₴ added as one number), one cap bar each.
+//          Zombies: any conversion counts (lead / registration / purchase, web + app), window = last N days via
+//          insights.time_range (lifetime date_stop = today, so the old check never fired); account currency;
+//          Pause All asks first. Manager import: "Delete existing rules before import" asks first.
+//          One "🎰 Gambl" preset button (Gambl +3 and Gambl -7 were identical: hours are in the cab's timezone).
+//          Hints: CPM Guard every 30 min (was "every hour · all levels"), ROAS boost 00/14 + cut 13 (was 09/12).
 // v25.19 — BM Link / Add Card: pick accounts from a dropdown (the panel's /me/adaccounts list, search,
 //          multi-select for BM Link). Typing IDs by hand still works.
 //          On pages without __accessToken all Ops tools share the bootloader token; re-render keeps focus.
@@ -89,7 +96,7 @@
 // v24.3 — de-clutter pass: drop per-section corner brackets (only ▸ section headers frame now), calm .ar-info/.ar-preset-btn resting borders (cyan marks active, not every box), teal-ify the Accounts/Inspector tab (was a navy island), fixed frame brackets via inner #ar-scroll wrapper (modal no longer scrolls itself). Skin only.
 const CONFIG = {
   VERSION: 'v25.0',   // single source for ALL Graph calls — see v25.13 note above
-  APP_VERSION: 'v25.19',
+  APP_VERSION: 'v25.20',
   HOST:    'https://adsmanager-graph.facebook.com',
   RATE_MS: 3000,          // delay between each rule POST (increased to avoid #17 on 5+ accounts)
   ACCOUNT_PAUSE_MS: 8000,       // extra pause between accounts
@@ -1091,61 +1098,6 @@ function mountGenerator(container) {
         'Budget: Increase budget by amount after N purchases',
         'Budget: Boost % after N purchases with good CPP',
       ]
-    },
-    gambling_minus7: {
-      // Same thresholds as gambling_plus3
-      maxCPC:'8.00', maxLeadCost:'20.00', maxCPARegistration:'60.00', maxDepositCost:'220.00',
-      roasLowPause:'0.6', roasSpendLimitPause:'50.00', roasRecover:'1.0', recoveryMult:'0.9',
-      roasHigh:'1.4', roasBoostPct:'20', roasBoostCap:'7000.00', roasLowCut:'0.9', roasCutPct:'20',
-      roasMinDailyBudget:'10.00', roasMinSpend:'5.00',
-      minCTR:'0.7', minSpendCTR:'10.00',
-      maxFrequency:'2', minSpendFreq:'20.00', minImpressionsFreq:'100',
-      minImpressionsLead:'1000', minSpendImpressions:'15.00',
-      budgetExhaustion:'80.00',
-      maxCPM:'200.00', minSpendCPM:'5.00',
-      boostPurchCount:'1', boostPurchCap:'7000.00', boostPurchPct:'20',
-      boostLeadCount:'5', boostLeadCap:'200.00', boostLeadPct:'20',
-      _pbCount:'1', _pbAmount:'2100.00',
-      _entity: 'AD',
-      _entityKeyword: 'CTRL',
-      // schedule: TZ UTC-7 — ON at 00:00, OFF at 23:00 cabinet time
-      _onName: 'RESUME', _onTime: '00',
-      _offName: 'HOLD',  _offTime: '23',
-      _killTime: '23',
-      _morningResetTime: '00',
-      _morningResetWindow: 'LAST_7D',
-      _mrCntClick: '1',
-      _mrSpA: { click: [true, '1', '2'],  lead: [false,'1','1.5'], reg: [false,'1','1.5'], purch: [false,'1','1'] },
-      _mrSpB: { click: [true, '2', '1'],  lead: [false,'1','1'],   reg: [false,'1','1'],   purch: [false,'1','1'] },
-      _rules: [
-        'TurnOff Without Clicks with spent maxCPC',
-        'TurnOff With Expensive CPC',
-        'TurnOff Without Leads',
-        'TurnOff With Expensive Leads and No Registrations or Purchase',
-        'TurnOff Without Registrations',
-        'TurnOff With Expensive Registrations',
-        'TurnOff Without Purchases',
-        'TurnOff With Expensive Purchases',
-        'TurnOff High Impressions No Purchases',
-        'TurnOff Daily Budget Exhaustion',
-        'CPM Guard',
-        'CTR Guard',
-        'Frequency Burn',
-        'TurnOn If Cheap Click (CPC)',
-        'TurnOn If Cheap Lead (CPL)',
-        'TurnOn If Cheap Registration (CPA)',
-        'TurnOn If Cheap Purchase (CPP)',
-        'TurnOn If Clicks Present (>0)',
-        'TurnOn If Leads Present (>0)',
-        'TurnOn If Registrations Present (>0)',
-        'TurnOn If Purchases Present (>0)',
-        'TurnOn by Name at Time',
-        'TurnOff by Name at Time',
-        'Kill Switch: TurnOff All at Time',
-        'Morning Reset: TurnOn by 7-day CPL',
-        'Budget: Increase budget by amount after N purchases',
-        'Budget: Boost % after N purchases with good CPP',
-      ]
     }
   };
 
@@ -1160,7 +1112,7 @@ function mountGenerator(container) {
   infoBox.className = 'ar-info col2';
   infoBox.innerHTML = `
     <b>How it works</b> · All checks use <b>TODAY</b> (account timezone).<br>
-    Budget Rules — boost 09:00/12:00 · cut 13:00/16:00 (30-min windows).<br>
+    Budget Rules — Boost % every 30 min · ROAS boost 00:00 / 14:00 · ROAS cut 13:00 (account time).<br>
     Switch Rules — SEMI_HOURLY (~30–60 min). UNPAUSE restricted to [ON;OFF] window if set.<br>
     Active keyword — applies rules only to entities whose name contains the keyword.
   `;
@@ -1491,7 +1443,7 @@ function mountGenerator(container) {
   const cpmInfo = document.createElement('div');
   cpmInfo.className = 'ar-info';
   cpmInfo.style.gridColumn = 'span 2';
-  cpmInfo.textContent = 'Works on all levels (CAMPAIGN / ADSET / AD). Fires every 30 min. Recommended: maxCPM $100–150 for leadgen.';
+  cpmInfo.textContent = 'Fires every 30 min. Recommended: maxCPM $100–150 for leadgen.';
   protGrid.appendChild(cpmInfo);
   let maxCPMInput       = field(protGrid, 'Max CPM — pause if above (currency)', inp('150.00', 'e.g. 150.00'));
   let minSpendCPMInput  = field(protGrid, 'Min spend before firing (currency)', inp('5.00', 'e.g. 5.00'));
@@ -1824,21 +1776,15 @@ function mountGenerator(container) {
   leadgenBtn.onclick = () => applyPreset('leadgen');
   presetRow.appendChild(leadgenBtn);
 
-  // Gambling +3 preset button
-  const gambPlus3Btn = document.createElement('button');
-  gambPlus3Btn.className = 'ar-preset-btn';
-  gambPlus3Btn.style.cssText = 'font-weight:700';
-  gambPlus3Btn.textContent = '🎰 Gambl +3';
-  gambPlus3Btn.onclick = () => applyPreset('gambling_plus3');
-  presetRow.appendChild(gambPlus3Btn);
-
-  // Gambling -7 preset button
-  const gambMinus7Btn = document.createElement('button');
-  gambMinus7Btn.className = 'ar-preset-btn';
-  gambMinus7Btn.style.cssText = 'font-weight:700';
-  gambMinus7Btn.textContent = '🎰 Gambl -7';
-  gambMinus7Btn.onclick = () => applyPreset('gambling_minus7');
-  presetRow.appendChild(gambMinus7Btn);
+  // Gambling preset button. v25.20: "Gambl +3" and "Gambl -7" were one and the same preset —
+  // ON/OFF hours are in the CABINET's timezone, so one set fits cabs on UTC+3 and UTC-7 alike.
+  const gambBtn = document.createElement('button');
+  gambBtn.className = 'ar-preset-btn';
+  gambBtn.style.cssText = 'font-weight:700';
+  gambBtn.textContent = '🎰 Gambl';
+  gambBtn.title = 'ON 00:00 · OFF / Kill Switch 23:00 — by the ad account timezone, so it fits cabs on UTC+3 and UTC-7 alike';
+  gambBtn.onclick = () => applyPreset('gambling_plus3');
+  presetRow.appendChild(gambBtn);
 
   // ---- generate ----
   btnGen.onclick = async () => {
@@ -2875,6 +2821,16 @@ function mountManager(container) {
         catch { alert('Invalid JSON file.'); return; }
         const rules = Array.isArray(json.rules) ? json.rules : null;
         if (!rules) { alert("File must contain a 'rules' array."); return; }
+
+        // v25.20: same guard as the generator — the import wiped every rule on every selected account without asking.
+        if (clearCb.checked) {
+          const names = Array.from(sel.selectedOptions).map(o => (o.textContent || '').trim() || 'act_' + o.value);
+          const listTxt = names.slice(0, 12).join('\n') + (names.length > 12 ? `\n…and ${names.length - 12} more` : '');
+          if (!confirm(`⚠ DELETE ALL existing rules on ${ids.length} account(s), then import ${rules.length} rule(s) from the file?\n\n${listTxt}\n\nThis cannot be undone.`)) {
+            localLog('Import cancelled — delete-existing not confirmed.', 'warning');
+            return;
+          }
+        }
 
         STATUS.clear(); STATUS.show('Importing…');
         for (let i = 0; i < ids.length; i++) {
@@ -4820,10 +4776,28 @@ function getCurrentActId() {
     const active      = adAccounts.filter(function(a){ return a.account_status === 1; });
     const disabled    = adAccounts.filter(function(a){ return a.account_status === 2 || a.account_status === 101; });
     const appeal      = adAccounts.filter(function(a){ return [3,7,8,9].indexOf(a.account_status) > -1; });
-    const totalSpent  = adAccounts.reduce(function(s,a){ return s + parseFloat(a.amount_spent||0)/100; }, 0);
-    const totalBal    = adAccounts.reduce(function(s,a){ return s + parseFloat(a.balance||0)/100; }, 0);
-    const totalCap    = adAccounts.reduce(function(s,a){ return s + parseFloat(a.spend_cap||0)/100; }, 0);
-    const capPct      = totalCap > 0 ? Math.round(totalSpent / totalCap * 100) : 0;
+    // v25.20: sums per currency — USD and EUR cabs used to be added together under "$".
+    const fmtCur = function(n, cur){
+      try { return n.toLocaleString('en-US',{style:'currency',currency:cur,maximumFractionDigits:0}); }
+      catch(e) { return Math.round(n).toLocaleString() + ' ' + cur; }
+    };
+    const byCur = {};
+    adAccounts.forEach(function(a){
+      const c = a.currency || 'USD';
+      const t = byCur[c] || (byCur[c] = { spent:0, bal:0, cap:0 });
+      t.spent += parseFloat(a.amount_spent||0)/100;
+      t.bal   += parseFloat(a.balance||0)/100;
+      t.cap   += parseFloat(a.spend_cap||0)/100;
+    });
+    const curList   = Object.keys(byCur).sort(function(x,y){ return byCur[y].spent - byCur[x].spent; });
+    const sumByCur  = function(key){ return curList.length ? curList.map(function(c){ return fmtCur(byCur[c][key], c); }).join('<br>') : fmtCur(0, 'USD'); };
+    const capCurs   = curList.filter(function(c){ return byCur[c].cap > 0; });
+    const totalCap  = capCurs.length;
+    // Cap used (avg) = mean of each capped cab's own spent/cap — a ratio, so currencies don't mix.
+    const cappedAccs = adAccounts.filter(function(a){ return parseFloat(a.spend_cap||0) > 0; });
+    const capPct    = cappedAccs.length ? Math.round(cappedAccs.reduce(function(s,a){ return s + Math.min(1, parseFloat(a.amount_spent||0) / parseFloat(a.spend_cap)); }, 0) / cappedAccs.length * 100) : 0;
+    const curPct    = function(c){ return byCur[c].cap > 0 ? Math.min(100, Math.round(byCur[c].spent / byCur[c].cap * 100)) : 0; };
+    const multiCur  = curList.length > 1;
 
     const ovDiv  = document.getElementById('fbi-tab-overview');
     const picUrl = me.picture && me.picture.data && me.picture.data.url;
@@ -4898,14 +4872,17 @@ function getCurrentActId() {
       + '<div class="fbi-stat"><div class="fbi-stat-v" style="color:var(--warn)">' + appeal.length   + '</div><div class="fbi-stat-l">In Appeal</div></div>'
       + '<div class="fbi-stat"><div class="fbi-stat-v">' + pages.length      + '</div><div class="fbi-stat-l">Pages</div></div>'
       + '<div class="fbi-stat"><div class="fbi-stat-v">' + businesses.length + '</div><div class="fbi-stat-l">Business Mgrs</div></div>'
-      + '<div class="fbi-stat"><div class="fbi-stat-v" style="color:var(--accent)">$' + Math.round(totalSpent).toLocaleString() + '</div><div class="fbi-stat-l">Total Spend (all)</div></div>'
-      + '<div class="fbi-stat"><div class="fbi-stat-v" style="color:var(--good)">$' + Math.round(totalBal).toLocaleString()   + '</div><div class="fbi-stat-l">Total Balance</div></div>'
+      + '<div class="fbi-stat"><div class="fbi-stat-v" style="color:var(--accent)' + (multiCur ? ';font-size:15px;line-height:1.35' : '') + '">' + sumByCur('spent') + '</div><div class="fbi-stat-l">Total Spend (all)' + (multiCur ? ' · by currency' : '') + '</div></div>'
+      + '<div class="fbi-stat"><div class="fbi-stat-v" style="color:var(--good)' + (multiCur ? ';font-size:15px;line-height:1.35' : '') + '">' + sumByCur('bal') + '</div><div class="fbi-stat-l">Total Balance' + (multiCur ? ' · by currency' : '') + '</div></div>'
       + (totalCap > 0 ? '<div class="fbi-stat"><div class="fbi-stat-v" style="color:' + (capPct >= 90 ? 'var(--crit)' : capPct >= 70 ? 'var(--warn)' : 'var(--text)') + '">' + capPct + '%</div><div class="fbi-stat-l">Cap used (avg)</div></div>' : '')
       + '</div>'
-      + (totalCap > 0 ? '<div style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:10px 16px;margin-bottom:16px">'
-        + '<div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text-faint);margin-bottom:6px"><span>Total spend vs cap</span><span>$' + Math.round(totalSpent).toLocaleString() + ' / $' + Math.round(totalCap).toLocaleString() + '</span></div>'
-        + '<div style="background:var(--surface);border-radius:4px;height:6px"><div style="height:6px;border-radius:4px;background:' + (capPct >= 90 ? 'var(--crit)' : capPct >= 70 ? 'var(--warn)' : 'var(--accent)') + ';width:' + capPct + '%"></div></div>'
-        + '</div>' : '');
+      + capCurs.map(function(c){
+          const p = curPct(c);
+          return '<div style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:10px 16px;margin-bottom:' + (c === capCurs[capCurs.length-1] ? 16 : 8) + 'px">'
+            + '<div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text-faint);margin-bottom:6px"><span>Total spend vs cap' + (multiCur ? ' · ' + c : '') + '</span><span>' + fmtCur(byCur[c].spent, c) + ' / ' + fmtCur(byCur[c].cap, c) + '</span></div>'
+            + '<div style="background:var(--surface);border-radius:4px;height:6px"><div style="height:6px;border-radius:4px;background:' + (p >= 90 ? 'var(--crit)' : p >= 70 ? 'var(--warn)' : 'var(--accent)') + ';width:' + p + '%"></div></div>'
+            + '</div>';
+        }).join('');
 
     if (disabled.length > 0) {
       html += '<div style="margin-top:4px"><div style="font-size:11px;font-weight:700;color:var(--text-faint);margin-bottom:8px">Disabled Accounts</div>';
@@ -7314,45 +7291,74 @@ function mountOperations(container) {
   }
 
   /* ==================== ZOMBIE CAMPAIGNS ==================== */
+  /* Conversions = leads, registrations, purchases (web pixel, on-site, app). FB reports one event under several
+     names (purchase / offsite_conversion.fb_pixel_purchase / omni_purchase), so take the max per kind, not the sum. */
+  const ZOMBIE_CONV = {
+    lead: ['lead','offsite_conversion.fb_pixel_lead','onsite_conversion.lead_grouped','onsite_web_lead'],
+    reg:  ['complete_registration','offsite_conversion.fb_pixel_complete_registration','omni_complete_registration','app_custom_event.fb_mobile_complete_registration'],
+    buy:  ['purchase','offsite_conversion.fb_pixel_purchase','omni_purchase','onsite_web_purchase','app_custom_event.fb_mobile_purchase'],
+  };
+  function zombieConversions(actions) {
+    const v = t => actions.filter(a=>a.action_type===t).reduce((s,a)=>s+(parseInt(a.value,10)||0),0);
+    return Object.values(ZOMBIE_CONV).reduce((sum,types)=>sum+Math.max(0,...types.map(v)),0);
+  }
+  function zombieFmt(n, cur) {
+    try { return new Intl.NumberFormat('en-US',{style:'currency',currency:cur||'USD',maximumFractionDigits:2}).format(n); }
+    catch { return `${n.toFixed(2)} ${cur||''}`.trim(); }
+  }
+  /* sums per currency: "$120.00 + €45.00" — never adds dollars to euros */
+  function zombieMoney(list) {
+    const by = {};
+    list.forEach(z=>{ by[z.currency] = (by[z.currency]||0) + z.spend; });
+    return Object.entries(by).sort((a,b)=>b[1]-a[1]).map(([c,n])=>zombieFmt(n,c)).join(' + ') || zombieFmt(0,'USD');
+  }
   async function loadZombies() {
     ops.zombieLoading=true; ops.zombies=[]; setStatus('info','Scanning for zombie campaigns...'); render();
     try {
       if (!OPS_ACCOUNTS_CACHE.length) await loadOpsAccounts();
       const accounts = OPS_ACCOUNTS_CACHE;
 
-      const cutoff = Date.now() - ops.zombieDays * 86400000;
-      const minSpendCents = ops.zombieMinSpend * 100;
-      const results=[];
+      /* v25.20: zombie = ACTIVE, older than N days, spend in the last N days >= min, zero conversions of ANY kind
+         in those N days. Before: leads only (a gambling campaign with deposits was a "zombie"), and the window was
+         lifetime insights' date_stop, which FB sets to today for a live campaign, so the age check never passed. */
+      const days = Math.max(1, ops.zombieDays|0);
+      const cutoff = Date.now() - days * 86400000;
+      const ymd = t => new Date(t).toISOString().slice(0,10);
+      const range = JSON.stringify({since: ymd(Date.now() - (days-1) * 86400000), until: ymd(Date.now())});
+      const results=[], failed=[];
 
       setStatus('info',`Scanning ${accounts.length} accounts...`);
 
       await Promise.all(accounts.map(async acc => {
         try {
           const campaigns = await apiAll(`/act_${acc.id}/campaigns`,{
-            fields:`id,name,status,objective,spend_cap,created_time,insights.date_preset(lifetime){spend,actions}`,
+            fields:`id,name,status,objective,created_time,insights.time_range(${range}){spend,actions}`,
             limit:100,
             filtering: JSON.stringify([{field:'effective_status',operator:'IN',value:['ACTIVE']}]),
           });
           for (const c of campaigns) {
-            const spend = parseFloat(c.insights?.data?.[0]?.spend||0)*100;
-            const actions = c.insights?.data?.[0]?.actions||[];
-            const leads = actions.filter(a=>['lead','offsite_conversion.fb_pixel_lead','onsite_conversion.lead_grouped'].includes(a.action_type)).reduce((s,a)=>s+parseInt(a.value||0),0);
-            const lastUpdate = new Date(c.insights?.data?.[0]?.date_stop||c.created_time).getTime();
-            if (spend >= minSpendCents && leads === 0 && lastUpdate < cutoff) {
-              results.push({ accId:acc.id, accName:acc.name, id:c.id, name:c.name, spend:spend/100, leads, objective:c.objective||'' });
+            const ins = c.insights?.data?.[0] || {};
+            const spend = parseFloat(ins.spend||0);
+            const conv = zombieConversions(ins.actions||[]);
+            const created = new Date(c.created_time||0).getTime();
+            if (spend >= ops.zombieMinSpend && spend > 0 && conv === 0 && created < cutoff) {
+              results.push({ accId:acc.id, accName:acc.name, currency:acc.currency||'USD', id:c.id, name:c.name, spend, conv, objective:c.objective||'' });
             }
           }
-        } catch {}
+        } catch(e) { failed.push(acc.name); }
       }));
 
       ops.zombies = results.sort((a,b)=>b.spend-a.spend);
-      setStatus(results.length?'warning':'success', results.length?`Found ${results.length} zombie campaigns ($${results.reduce((s,z)=>s+z.spend,0).toFixed(2)} wasted).`:'No zombies found. All active campaigns have conversions.');
+      const tail = failed.length ? ` ${failed.length} account(s) not read: ${failed.slice(0,3).join(', ')}${failed.length>3?'…':''}.` : '';
+      setStatus(results.length||failed.length?'warning':'success', (results.length?`Found ${results.length} zombie campaigns (${zombieMoney(ops.zombies)} with no conversions in ${days} d).`:`No zombies: every active campaign older than ${days} d has conversions in that window.`)+tail);
     } catch(e) { setStatus('error',e.message); }
     finally { ops.zombieLoading=false; render(); }
   }
 
   async function pauseAllZombies() {
     if (!ops.zombies.length) return;
+    const accs = new Set(ops.zombies.map(z=>z.accId)).size;
+    if (!confirm(`Pause ${ops.zombies.length} campaign(s) on ${accs} account(s)?\n\nSpent with no conversions: ${zombieMoney(ops.zombies)}.\nThey stay paused until someone turns them back on.`)) return;
     ops.zombiePausingAll=true; render();
     setStatus('info',`Pausing ${ops.zombies.length} zombie campaigns...`);
     let ok=0, err=0;
@@ -7370,14 +7376,13 @@ function mountOperations(container) {
   }
 
   function renderZombies() {
-    const totalWaste = ops.zombies.reduce((s,z)=>s+z.spend,0);
     const rows = ops.zombies.map(z=>`<tr>
       <td style="padding:6px 8px;border-bottom:1px solid var(--bdr)">
         <div style="font-size:12px;font-weight:600;color:var(--txt)">${esc(z.name)}</div>
         <div style="font-size:10px;color:var(--text-faint)">${esc(z.accName)} · ${esc(z.objective)}</div>
       </td>
-      <td style="padding:6px 8px;border-bottom:1px solid var(--bdr);font-size:12px;color:var(--crit);text-align:right;font-weight:700">$${z.spend.toFixed(2)}</td>
-      <td style="padding:6px 8px;border-bottom:1px solid var(--bdr);font-size:12px;color:var(--text-faint);text-align:center">0</td>
+      <td style="padding:6px 8px;border-bottom:1px solid var(--bdr);font-size:12px;color:var(--crit);text-align:right;font-weight:700">${zombieFmt(z.spend, z.currency)}</td>
+      <td style="padding:6px 8px;border-bottom:1px solid var(--bdr);font-size:12px;color:var(--text-faint);text-align:center">${z.conv}</td>
     </tr>`).join('');
 
     return `
@@ -7387,7 +7392,7 @@ function mountOperations(container) {
           <input class="ar-input" id="zombie-days" type="number" value="${ops.zombieDays}" min="1" max="90" style="width:80px">
         </div>
         <div class="ar-field">
-          <label class="ar-label">Min spend ($)</label>
+          <label class="ar-label">Min spend (account currency)</label>
           <input class="ar-input" id="zombie-spend" type="number" value="${ops.zombieMinSpend}" min="0" step="1" style="width:80px">
         </div>
         <button class="ar-btn ar-btn-primary ar-btn-sm" data-opsact="zombie-scan" ${ops.zombieLoading||ops.zombiePausingAll?'disabled':''}>${ops.zombieLoading?'Scanning…':'🔍 Scan'}</button>
@@ -7403,8 +7408,8 @@ function mountOperations(container) {
             <div style="font-size:18px;font-weight:700;color:var(--warn)">${ops.zombies.length}</div>
           </div>
           <div style="background:var(--card);border:1px solid var(--bdr);border-radius:8px;padding:10px 14px">
-            <div style="font-size:11px;color:var(--text-faint)">Total wasted spend</div>
-            <div style="font-size:18px;font-weight:700;color:var(--crit)">$${totalWaste.toFixed(2)}</div>
+            <div style="font-size:11px;color:var(--text-faint)">Spent with no conversions · ${ops.zombieDays} d</div>
+            <div style="font-size:18px;font-weight:700;color:var(--crit)">${zombieMoney(ops.zombies)}</div>
           </div>
         </div>
         <div style="overflow:auto;max-height:280px;background:var(--card);border:1px solid var(--bdr);border-radius:8px">
@@ -7412,7 +7417,7 @@ function mountOperations(container) {
             <thead><tr style="background:var(--bg)">
               <th style="padding:6px 8px;text-align:left;font-size:11px;color:var(--text-faint);font-weight:700;border-bottom:1px solid var(--bdr)">Campaign</th>
               <th style="padding:6px 8px;text-align:right;font-size:11px;color:var(--text-faint);font-weight:700;border-bottom:1px solid var(--bdr)">Spent</th>
-              <th style="padding:6px 8px;text-align:center;font-size:11px;color:var(--text-faint);font-weight:700;border-bottom:1px solid var(--bdr)">Leads</th>
+              <th style="padding:6px 8px;text-align:center;font-size:11px;color:var(--text-faint);font-weight:700;border-bottom:1px solid var(--bdr)" title="Leads + registrations + purchases in the window">Conv.</th>
             </tr></thead>
             <tbody>${rows}</tbody>
           </table>
@@ -7621,7 +7626,7 @@ function mountOperations(container) {
     });
     sa('zombie-pause-all', pauseAllZombies);
     sa('zombie-csv', ()=>{
-      exportCsv([['Campaign','Account','Spent','Leads','Objective'],...ops.zombies.map(z=>[z.name,z.accName,z.spend,z.leads,z.objective])],'zombie_campaigns.csv');
+      exportCsv([['Campaign','Account','Spent','Currency','Conversions','Objective'],...ops.zombies.map(z=>[z.name,z.accName,z.spend.toFixed(2),z.currency,z.conv,z.objective])],'zombie_campaigns.csv');
     });
 
     /* audience actions */
